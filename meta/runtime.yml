@@ -1,0 +1,6 @@
+---
+requires_ansible: '>=2.16.0'
+action_groups:
+  fortigate:
+    - upgrade_report
+    - policy_lookup

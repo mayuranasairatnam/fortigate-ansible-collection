@@ -1,0 +1,31 @@
+---
+namespace: netauto
+name: fortigate
+version: 1.0.0
+readme: README.md
+authors:
+  - Mayuran Asairatnam
+description: >-
+  Automate the management of FortiGate firewalls and connected devices
+  through the FortiOS REST API.
+license: [GPL-3.0-or-later]
+tags: [networking, fortinet, fortigate, fortios]
+dependencies: {}
+build_ignore:
+  - tools
+  - .pytest_cache
+  - .ruff_cache
+  - .git
+  - .github
+  - .venv
+  - .ansible
+  - dist
+  - .gitignore
+  - inventory
+  - '*.tar.gz'
+  - '**/__pycache__'
+  - .DS_Store
+  - "*.out"
+  - "*.bin"
+  - "**/*.out"
+  - "**/*.bin"

@@ -1,0 +1,137 @@
+---
+name: Validate and release collection
+"on":
+  push:
+    branches:
+      - '**'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ['3.12', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install development dependencies
+        run: >-
+          python -m pip install 'requests>=2.31.0,<3.0.0'
+          'ansible-core>=2.21,<2.22' 'pytest>=7.4' 'PyYAML>=6.0'
+      - name: Install lint dependencies
+        run: >-
+          python -m pip install ruff==0.17.4 yamllint==1.38.0
+          ansible-lint==26.11.0
+      - name: Lint Python
+        run: >-
+          python3 -m ruff check --isolated --target-version py312
+          --select E4,E7,E9,F
+          --config 'extend-include = ["**/libexec/agent_*"]' .
+      - name: Lint YAML
+        run: >-
+          yamllint -d
+          '{extends: default,
+          ignore: [".git/", ".venv/", ".ansible/", "dist/"],
+          rules: {comments: {min-spaces-from-content: 1},
+          comments-indentation: false, braces: {max-spaces-inside: 1},
+          octal-values: {forbid-implicit-octal: true,
+          forbid-explicit-octal: true}}}' .
+      - name: Run unit tests
+        run: python -m pytest -q tests/unit
+      - name: Build, install and check the collection
+        run: python tools/check_collection.py
+      - name: Lint Ansible playbooks
+        env:
+          ANSIBLE_COLLECTIONS_PATH: ${{ runner.temp }}/lint/collections
+          ANSIBLE_HOME: ${{ runner.temp }}/lint/home
+          XDG_CACHE_HOME: ${{ runner.temp }}/lint/cache
+        run: |
+          mkdir -p "$ANSIBLE_HOME" "$ANSIBLE_COLLECTIONS_PATH" \
+            "$XDG_CACHE_HOME"
+          artifact_dir=$(mktemp -d)
+          ansible-galaxy collection build --output-path "$artifact_dir"
+          ansible-galaxy collection install \
+            "$artifact_dir"/netauto-fortigate-*.tar.gz \
+            -p "$ANSIBLE_COLLECTIONS_PATH" --offline
+          ansible-lint --offline playbooks/*.yml
+
+  release:
+    needs: validate
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: collection-release-main
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install development dependencies
+        run: >-
+          python -m pip install 'requests>=2.31.0,<3.0.0'
+          'ansible-core>=2.21,<2.22' 'pytest>=7.4' 'PyYAML>=6.0'
+      - name: Configure release commit author
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email \
+            '41898282+github-actions[bot]@users.noreply.github.com'
+      - name: Prepare the version and release tag
+        id: prepare
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: python tools/prepare_release.py --source-sha "$SOURCE_SHA"
+      - name: Validate the release version
+        if: steps.prepare.outputs.release == 'true'
+        run: python tools/check_collection.py
+      - name: Build the release archive
+        if: steps.prepare.outputs.release == 'true'
+        run: ansible-galaxy collection build --output-path dist
+      - name: Preserve the archive as a workflow artifact
+        if: steps.prepare.outputs.release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: netauto-fortigate-${{ steps.prepare.outputs.version }}
+          path: ${{ steps.prepare.outputs.artifact }}
+          if-no-files-found: error
+      - name: Push the version commit and tag together
+        if: steps.prepare.outputs.release == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.prepare.outputs.tag }}
+        run: >-
+          git push --atomic origin
+          HEAD:refs/heads/main "refs/tags/$RELEASE_TAG"
+      - name: Publish the GitHub Release
+        if: steps.prepare.outputs.release == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.prepare.outputs.tag }}
+          RELEASE_ARTIFACT: ${{ steps.prepare.outputs.artifact }}
+        run: |
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            is_draft=$(gh release view "$RELEASE_TAG" \
+              --json isDraft --jq .isDraft)
+            if [ "$is_draft" = 'false' ]; then
+              echo "Release $RELEASE_TAG is already published."
+              exit 0
+            fi
+          else
+            gh release create "$RELEASE_TAG" --verify-tag --draft \
+              --title "$RELEASE_TAG" --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" "$RELEASE_ARTIFACT" --clobber
+          gh release edit "$RELEASE_TAG" --draft=false --latest

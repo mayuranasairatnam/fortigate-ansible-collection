@@ -1,0 +1,63 @@
+---
+- name: Look up FortiGate IPv4 firewall policies
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    # Set the hostname or IP without https://. Use a trusted certificate.
+    fortigate_host: REPLACE_WITH_FORTIGATE_HOST
+    fortigate_port: 443
+    fortigate_validate_certs: true
+    # fortigate_ca_path: /path/to/private-ca.pem
+    fortigate_timeout: 30
+    fortigate_vdom: root  # root, another VDOM or global
+
+    # Choose token (FORTIOS_ACCESS_TOKEN) or session (Vault credentials).
+    fortigate_auth: token
+    # fortigate_access_token: '{{ vault_fortigate_token }}'
+    # fortigate_username: REPLACE_WITH_USERNAME
+    # fortigate_password: '{{ vault_fortigate_password }}'
+    # Session login acknowledges both notices by default.
+    fortigate_acknowledge_disclaimer: true
+
+    rules:
+      - {srcip: 10.2.100.5, dstip: 8.8.8.8, dport: 53, protocol: tcp}
+
+  module_defaults:
+    group/netauto.fortigate.fortigate:
+      host: '{{ fortigate_host }}'
+      port: '{{ fortigate_port }}'
+      validate_certs: '{{ fortigate_validate_certs }}'
+      ca_path: '{{ fortigate_ca_path | default(omit) }}'
+      timeout: '{{ fortigate_timeout }}'
+      vdom: '{{ fortigate_vdom }}'
+      access_token: >-
+        {{ fortigate_access_token | default(omit) if fortigate_auth == 'token'
+        else omit }}
+      username: >-
+        {{ fortigate_username | default(omit) if fortigate_auth == 'session'
+        else omit }}
+      password: >-
+        {{ fortigate_password | default(omit) if fortigate_auth == 'session'
+        else omit }}
+      acknowledge_disclaimer: '{{ fortigate_acknowledge_disclaimer }}'
+
+  tasks:
+    - name: Validate FortiGate connection settings
+      ansible.builtin.assert:
+        that:
+          - fortigate_host | length > 0
+          - not fortigate_host.startswith('REPLACE_WITH_')
+          - fortigate_auth in ['token', 'session']
+          - >-
+            fortigate_auth != 'session' or
+            (fortigate_username is defined and fortigate_password is defined)
+
+    - name: Check all flows
+      netauto.fortigate.policy_lookup:
+        rules: '{{ rules }}'
+      register: lookup_result
+
+    - name: Show matching policies
+      ansible.builtin.debug:
+        var: lookup_result.results
